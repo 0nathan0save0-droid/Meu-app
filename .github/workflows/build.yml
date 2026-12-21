@@ -21,6 +21,7 @@ jobs:
           echo "PROJ=$PWD/$(dirname "$(find app-src -name 'settings.gradle*' | head -n 1)")" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
+
       - name: Compilar a parte web
         run: |
           cd "$PROJ"
@@ -88,36 +89,164 @@ jobs:
           npx vite build --base=/
           rm -rf "$PROJ/app/src/main/assets"
           cp -r dist "$PROJ/app/src/main/assets"
+
       - name: Corrigir o Android
         run: |
-          cd "$PROJ/app/src/main"
+          cd "$PROJ"
           python3 - <<'EOF'
           import pathlib
-          k = next(pathlib.Path('.').rglob('MainActivity.kt'))
+          import re
+
+          arquivos = list(pathlib.Path('.').rglob('MainActivity.kt'))
+
+          if not arquivos:
+              raise Exception(
+                  "MainActivity.kt não encontrado no projeto: "
+                  + str(pathlib.Path('.').resolve())
+              )
+
+          k = arquivos[0]
           s = k.read_text()
+
+          # Corrigir os caminhos da WebView
           s = s.replace('addPathHandler("/assets/"', 'addPathHandler("/")')
           s = s.replace('/assets/www/index.html', '/index.html')
-          cam = '''webView.settings.textZoom = 60
-                  if (checkSelfPermission(android.Manifest.permission.CAMERA) != 0) {
-                      requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 1)
-                  }
-                  webView.webChromeClient = object : android.webkit.WebChromeClient() {
-                      override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
-                          if (request.origin.host == appHost) {
-                              request.grant(arrayOf(android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE))
-                          } else {
-                              request.deny()
+
+          # Verificar se a integração da galeria já existe
+          if 'fileUploadCallback' not in s:
+
+              match = re.search(r'class\s+MainActivity\b[^{]*\{', s)
+
+              if not match:
+                  raise Exception("Classe MainActivity não encontrada")
+
+              gallery_code = """
+              private var fileUploadCallback:
+                  android.webkit.ValueCallback<Array<android.net.Uri>>? = null
+
+              override fun onActivityResult(
+                  requestCode: Int,
+                  resultCode: Int,
+                  data: android.content.Intent?
+              ) {
+                  super.onActivityResult(requestCode, resultCode, data)
+
+                  if (requestCode == 1002) {
+                      val result = if (resultCode == RESULT_OK) {
+                          data?.clipData?.let { clip ->
+                              Array(clip.itemCount) { i ->
+                                  clip.getItemAt(i).uri
+                              }
+                          } ?: data?.data?.let {
+                              arrayOf(it)
                           }
+                      } else {
+                          null
+                      }
+
+                      fileUploadCallback?.onReceiveValue(result)
+                      fileUploadCallback = null
+                  }
+              }
+              """
+
+              s = s[:match.end()] + gallery_code + s[match.end():]
+
+          cam = """
+              webView.settings.textZoom = 60
+
+              if (checkSelfPermission(android.Manifest.permission.CAMERA) != 0) {
+                  requestPermissions(
+                      arrayOf(android.Manifest.permission.CAMERA), 1
+                  )
+              }
+
+              webView.webChromeClient = object : android.webkit.WebChromeClient() {
+
+                  override fun onPermissionRequest(
+                      request: android.webkit.PermissionRequest
+                  ) {
+                      if (request.origin.host == appHost) {
+                          request.grant(arrayOf(
+                              android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                          ))
+                      } else {
+                          request.deny()
                       }
                   }
-                  webView.loadUrl(startUrl)'''
-          k.write_text(s.replace('webView.loadUrl(startUrl)', cam))
-          m = pathlib.Path('AndroidManifest.xml')
+
+                  override fun onShowFileChooser(
+                      webView: android.webkit.WebView,
+                      callback: android.webkit.ValueCallback<Array<android.net.Uri>>,
+                      params: android.webkit.WebChromeClient.FileChooserParams
+                  ): Boolean {
+
+                      fileUploadCallback?.onReceiveValue(null)
+                      fileUploadCallback = callback
+
+                      val intent = android.content.Intent(
+                          android.content.Intent.ACTION_GET_CONTENT
+                      ).apply {
+                          type = "image/*"
+                          addCategory(
+                              android.content.Intent.CATEGORY_OPENABLE
+                          )
+                      }
+
+                      return try {
+                          startActivityForResult(
+                              android.content.Intent.createChooser(
+                                  intent,
+                                  "Selecionar uma imagem"
+                              ),
+                              1002
+                          )
+                          true
+                      } catch (e: Exception) {
+                          fileUploadCallback?.onReceiveValue(null)
+                          fileUploadCallback = null
+                          false
+                      }
+                  }
+              }
+
+              webView.loadUrl(startUrl)
+          """
+
+          if 'webView.loadUrl(startUrl)' not in s:
+              raise Exception("Carregamento da WebView não encontrado")
+
+          s = s.replace(
+              'webView.loadUrl(startUrl)',
+              cam,
+              1
+          )
+
+          k.write_text(s)
+
+          # Adicionar permissão da câmera
+          manifests = list(pathlib.Path('.').rglob('AndroidManifest.xml'))
+
+          if not manifests:
+              raise Exception("AndroidManifest.xml não encontrado")
+
+          m = manifests[0]
           x = m.read_text()
+
           if 'android.permission.CAMERA' not in x:
-              m.write_text(x.replace('<application', '<uses-permission android:name="android.permission.CAMERA" />\n<application', 1))
+              x = x.replace(
+                  '<application',
+                  '<uses-permission android:name="android.permission.CAMERA" />\n<application',
+                  1
+              )
+              m.write_text(x)
+
+          print("Android atualizado:", k)
+
           EOF
+
       - run: cd "$PROJ" && gradle assembleDebug
+
       - uses: actions/upload-artifact@v6
         with:
           name: meu-apk
