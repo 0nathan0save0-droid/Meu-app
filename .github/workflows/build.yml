@@ -24,7 +24,7 @@ jobs:
         with:
           name: meu-apk
           path: app-src/**/*.apk
-                - name: Diagnostico
+      - name: Diagnostico
         run: |
           find app-src -path '*src/main*' | head -n 60
           find app-src \( -name 'MainActivity.*' -o -path '*src/main/*index.html' \) -exec sh -c 'echo "== $1"; head -c 4000 "$1"' _ {} \;
