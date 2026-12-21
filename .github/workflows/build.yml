@@ -4,7 +4,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -12,19 +11,55 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: 8.9
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
       - run: |
-          gh release download v1 --pattern '*.zip'
-          unzip '*.zip' -d app-src
+          gh release download v1 --pattern '*.zip' --repo "$GITHUB_REPOSITORY"
+          unzip -q '*.zip' -d app-src
+          echo "PROJ=$PWD/$(dirname "$(find app-src -name 'settings.gradle*' | head -n 1)")" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: |
-          cd "$(dirname "$(find app-src -name 'settings.gradle*' | head -n 1)")"
-          if [ -f gradlew ]; then bash gradlew assembleDebug; else gradle assembleDebug; fi
+      - name: Compilar a parte web
+        run: |
+          cd "$PROJ"
+          rm -rf app/build
+          mv app/src/main/assets/www /tmp/web
+          cd /tmp/web
+          npm install
+          npx vite build --base=/
+          rm -rf "$PROJ/app/src/main/assets"
+          cp -r dist "$PROJ/app/src/main/assets"
+      - name: Corrigir o Android
+        run: |
+          cd "$PROJ/app/src/main"
+          python3 - <<'EOF'
+          import pathlib
+          k = next(pathlib.Path('.').rglob('MainActivity.kt'))
+          s = k.read_text()
+          s = s.replace('addPathHandler("/assets/"', 'addPathHandler("/"')
+          s = s.replace('/assets/www/index.html', '/index.html')
+          cam = '''if (checkSelfPermission(android.Manifest.permission.CAMERA) != 0) {
+                      requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 1)
+                  }
+                  webView.webChromeClient = object : android.webkit.WebChromeClient() {
+                      override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
+                          if (request.origin.host == appHost) {
+                              request.grant(arrayOf(android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                          } else {
+                              request.deny()
+                          }
+                      }
+                  }
+                  webView.loadUrl(startUrl)'''
+          k.write_text(s.replace('webView.loadUrl(startUrl)', cam))
+          m = pathlib.Path('AndroidManifest.xml')
+          x = m.read_text()
+          if 'android.permission.CAMERA' not in x:
+              m.write_text(x.replace('<application', '<uses-permission android:name="android.permission.CAMERA" />\n<application', 1))
+          EOF
+      - run: cd "$PROJ" && gradle assembleDebug
       - uses: actions/upload-artifact@v6
         with:
           name: meu-apk
           path: app-src/**/*.apk
-      - name: Diagnostico
-        run: |
-          find app-src -path '*src/main*' | head -n 60
-          find app-src \( -name 'MainActivity.*' -o -path '*src/main/*index.html' \) -exec sh -c 'echo "== $1"; head -c 4000 "$1"' _ {} \;
