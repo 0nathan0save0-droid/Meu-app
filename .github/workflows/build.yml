@@ -96,7 +96,7 @@ jobs:
           s = k.read_text()
           s = s.replace('addPathHandler("/assets/"', 'addPathHandler("/"')
           s = s.replace('/assets/www/index.html', '/index.html')
-          cam = '''webView.settings.textZoom = 100
+          cam = '''webView.settings.textZoom = 60
                   if (checkSelfPermission(android.Manifest.permission.CAMERA) != 0) {
                       requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 1)
                   }
